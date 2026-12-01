@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchantProducts;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchantProducts\Pages\CreateUserMerchantProduct;
 use App\Filament\Resources\UserMerchantProducts\Pages\EditUserMerchantProduct;
 use App\Filament\Resources\UserMerchantProducts\Pages\ListUserMerchantProducts;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantProductResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchantProduct::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUserViaMerchant(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {

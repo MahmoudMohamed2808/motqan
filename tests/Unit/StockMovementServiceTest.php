@@ -51,6 +51,18 @@ it('records sale and decrements stock quantity', function () {
     expect((float) $product->cost)->toBe(100.0);
 });
 
+it('refuses an outgoing movement that would make stock negative', function () {
+    expect(fn () => $this->service->record(
+        $this->team,
+        $this->product,
+        StockMovementType::SALE,
+        11.0,
+        100.0,
+    ))->toThrow(\InvalidArgumentException::class);
+
+    expect((float) $this->product->fresh()->stock_quantity)->toBe(10.0);
+});
+
 it('records opening balance movement when product is created with stock', function () {
     $product = MerchantProduct::create([
         'team_id' => $this->team->id,

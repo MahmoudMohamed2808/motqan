@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchantWallets;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchantWallets\Pages\CreateUserMerchantWallet;
 use App\Filament\Resources\UserMerchantWallets\Pages\EditUserMerchantWallet;
 use App\Filament\Resources\UserMerchantWallets\Pages\ListUserMerchantWallets;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantWalletResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchantWallet::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUserViaMerchant(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {

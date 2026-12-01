@@ -99,19 +99,19 @@ trait HasUserRole
     /**
      * Shop employee check: separates staff (cashier/accountant/owner) from
      * portal customers. Both groups can be users.role=USER + team member,
-     * so the is_staff flag is the tiebreaker. Merchants and team
-     * owner/admin pivots are staff by definition.
+     * so the explicit is_staff flag is the tiebreaker.
+     *
+     * A team pivot is NOT enough here: registered customers own a personal
+     * team, so treating every owner/admin pivot as staff would silently give
+     * every customer access to the merchant accounting screens. The pivot is
+     * checked separately by HasRoleAccess::allowedTeamRoles().
      */
     public function isShopStaff(?Team $team = null): bool
     {
-        if ($this->isMerchant()) {
+        if ($this->isAdmin() || $this->isMerchant()) {
             return true;
         }
 
-        if ((bool) ($this->is_staff ?? false)) {
-            return true;
-        }
-
-        return $this->isTeamAdmin($team);
+        return (bool) ($this->is_staff ?? false);
     }
 }

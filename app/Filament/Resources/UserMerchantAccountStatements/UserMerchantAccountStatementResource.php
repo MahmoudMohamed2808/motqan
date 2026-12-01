@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchantAccountStatements;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchantAccountStatements\Pages\CreateUserMerchantAccountStatement;
 use App\Filament\Resources\UserMerchantAccountStatements\Pages\EditUserMerchantAccountStatement;
 use App\Filament\Resources\UserMerchantAccountStatements\Pages\ListUserMerchantAccountStatements;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantAccountStatementResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchantAccountStatement::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUser(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {

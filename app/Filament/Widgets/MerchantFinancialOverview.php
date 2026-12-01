@@ -43,8 +43,8 @@ class MerchantFinancialOverview extends BaseWidget
             ->where('status', PaymentTransactionStatus::COMPLETED->value)
             ->count();
 
-        // Current debt (merchant balance represents what user owes)
-        $currentDebt = (float) $user->balance;
+        // Current debt is the sum of this user's merchant balances.
+        $currentDebt = (float) $user->getTotalDebt();
 
         // Calculate debt ratio compared to salary
         $debtRatio = 0;
@@ -75,7 +75,7 @@ class MerchantFinancialOverview extends BaseWidget
                 ->color('success'),
 
             Stat::make('الديون الحالية', number_format($currentDebt, 2) . ' ' . \App\Helpers\CurrencyHelper::getSymbol())
-                ->description($user->salary ? sprintf('%.1f%% من الراتب | رصيد التاجر: %s', $debtRatio, number_format($user->balance, 2)) : 'رصيد التاجر: ' . number_format($user->balance, 2))
+                ->description($user->salary ? sprintf('%.1f%% من الراتب | إجمالي الديون: %s', $debtRatio, number_format($currentDebt, 2)) : 'إجمالي الديون: ' . number_format($currentDebt, 2))
                 ->descriptionIcon('heroicon-o-exclamation-triangle')
                 ->color($riskColor),
 

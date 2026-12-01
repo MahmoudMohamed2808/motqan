@@ -43,7 +43,8 @@ class ViewInventoryCount extends Page
             return;
         }
 
-        $item = InventoryCountItem::find($itemId);
+        // لا يمكن تعديل صنف ينتمي لجرد آخر أو لفرع آخر عبر معرّف مُتلاعب به.
+        $item = $this->record->items()->find($itemId);
         if (! $item) return;
 
         $qtyVal = ($qty !== null && $qty !== '') ? (int) round((float) $qty) : 0;

@@ -2,6 +2,7 @@
 
 namespace App\Filament\Resources\JournalEntries;
 
+use App\Enums\JournalEntryStatus;
 use App\Enums\TeamRole;
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
@@ -16,6 +17,7 @@ use App\Models\JournalEntry;
 use BackedEnum;
 use Filament\Resources\Resource;
 use Filament\Schemas\Schema;
+use Illuminate\Database\Eloquent\Model;
 use Filament\Support\Icons\Heroicon;
 use Filament\Tables\Table;
 
@@ -42,6 +44,21 @@ class JournalEntryResource extends Resource
     protected static function requiresShopStaff(): bool
     {
         return true;
+    }
+
+    /** Posted or void entries are immutable — use the void/reversal workflow. */
+    public static function canEdit(Model $record): bool
+    {
+        return $record instanceof JournalEntry
+            && $record->status === JournalEntryStatus::DRAFT
+            && parent::canEdit($record);
+    }
+
+    public static function canDelete(Model $record): bool
+    {
+        return $record instanceof JournalEntry
+            && $record->status === JournalEntryStatus::DRAFT
+            && parent::canDelete($record);
     }
 
     public static function getNavigationLabel(): string

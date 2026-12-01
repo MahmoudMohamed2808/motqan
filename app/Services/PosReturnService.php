@@ -30,6 +30,40 @@ class PosReturnService
     ) {}
 
     /**
+     * Resolve only sale lines that actually belong to the invoice.
+     * PosSaleItem has no tenant scope, so the sale relationship is the
+     * authoritative ownership boundary for returns/exchanges.
+     *
+     * @return \Illuminate\Support\Collection<int, PosSaleItem>
+     */
+    protected function resolveSaleItems(PosSale $sale, array $items): \Illuminate\Support\Collection
+    {
+        $ids = collect($items)->pluck('pos_sale_item_id')->filter()->unique()->values();
+
+        if ($ids->isEmpty()) {
+            return collect();
+        }
+
+        $resolved = $sale->items()->whereIn('id', $ids)->with('merchantProduct')->get()->keyBy('id');
+
+        if ($resolved->count() !== $ids->count()) {
+            throw new \InvalidArgumentException('أحد أصناف الفاتورة المحددة غير صالح لهذه الفاتورة.');
+        }
+
+        return $resolved;
+    }
+
+    /** Never resolve a product outside the active team. */
+    protected function teamProduct(Team $team, ?int $productId): ?MerchantProduct
+    {
+        if (! $productId) {
+            return null;
+        }
+
+        return MerchantProduct::where('team_id', $team->id)->find($productId);
+    }
+
+    /**
      * معالجة الإرجاع البسيط (بدون استبدال).
      *
      * @param  array<int, array{
@@ -56,12 +90,14 @@ class PosReturnService
                 throw new \InvalidArgumentException('يجب تحديد أو إنشاء عميل لتسجيل الرصيد الدائن باسمه.');
             }
 
-            if ($merchantCustomerId && ! $sale->merchant_customer_id) {
-                $sale->update(['merchant_customer_id' => $merchantCustomerId]);
-                $sale->refresh();
-            }
+            // Never mutate the original sale: a return must not silently
+            // reassign a completed invoice (and its AR subledger history).
+            $creditCustomerId = $sale->merchant_customer_id ?: $merchantCustomerId;
+            $creditCustomer = $creditCustomerId
+                ? MerchantCustomer::where('team_id', $team->id)->find($creditCustomerId)
+                : null;
 
-            $sale->loadMissing('merchantCustomer', 'returns');
+            $sale->loadMissing('returns');
 
             if ($this->settlementService->remainingMerchandiseValue($sale) <= 0) {
                 throw new \InvalidArgumentException($this->settlementService->fullyReturnedMessage($sale));
@@ -73,30 +109,34 @@ class PosReturnService
                 throw new \InvalidArgumentException('لا يمكن تكرار نفس الصنف من الفاتورة أكثر من مرة في المرتجع الواحد.');
             }
 
+            $saleItems = $this->resolveSaleItems($sale, $returnItems);
+
             // التحقق من أن الكميات المرتجعة لا تتجاوز الكميات المباعة في الفاتورة الأصلية (مع مراعاة المرتجعات السابقة)
             foreach ($returnItems as $item) {
                 if (! empty($item['pos_sale_item_id'])) {
-                    $saleItem = \App\Models\PosSaleItem::find($item['pos_sale_item_id']);
-                    if ($saleItem) {
-                        $originalQty = (float) $saleItem->quantity;
-                        $alreadyReturned = PosSaleReturnItem::where('pos_sale_item_id', $saleItem->id)
-                            ->whereHas('saleReturn', fn ($q) => $q->where('status', 'completed'))
-                            ->sum('quantity_returned');
-                        $maxReturnable = $originalQty - $alreadyReturned;
-                        $requestedQty = (float) $item['quantity_returned'];
+                    $saleItem = $saleItems->get($item['pos_sale_item_id']);
+                    $originalQty = (float) $saleItem->quantity;
+                    $alreadyReturned = PosSaleReturnItem::where('pos_sale_item_id', $saleItem->id)
+                        ->whereHas('saleReturn', fn ($q) => $q->where('status', 'completed'))
+                        ->sum('quantity_returned');
+                    $maxReturnable = $originalQty - $alreadyReturned;
+                    $requestedQty = (float) $item['quantity_returned'];
 
-                        if ($requestedQty > $maxReturnable) {
-                            throw new \InvalidArgumentException("الكمية المرتجعة للمنتج ({$saleItem->product_name}) هي " . number_format($requestedQty, 2) . "، ولكن المتبقي المتاح للإرجاع من الفاتورة هو " . number_format($maxReturnable, 2) . " فقط.");
-                        }
+                    if ($requestedQty > $maxReturnable) {
+                        throw new \InvalidArgumentException("الكمية المرتجعة للمنتج ({$saleItem->product_name}) هي " . number_format($requestedQty, 2) . "، ولكن المتبقي المتاح للإرجاع من الفاتورة هو " . number_format($maxReturnable, 2) . " فقط.");
                     }
                 }
             }
 
-            $returnedAmount = collect($returnItems)->sum(
-                fn ($i) => (float) $i['quantity_returned'] * (float) $i['unit_price']
-            );
+            // السعر المعتمد هو سعر سطر الفاتورة المخزّن، لا القيمة المرسلة من الواجهة.
+            $returnedAmount = collect($returnItems)->sum(function ($i) use ($saleItems) {
+                $line = ! empty($i['pos_sale_item_id']) ? $saleItems->get($i['pos_sale_item_id']) : null;
+                $unitPrice = $line ? (float) $line->unit_price : (float) ($i['unit_price'] ?? 0);
 
-            $this->settlementService->validate($sale, $returnedAmount, $refundMethod);
+                return (float) $i['quantity_returned'] * $unitPrice;
+            });
+
+            $this->settlementService->validate($sale, $returnedAmount, $refundMethod, $merchantCustomerId);
             $allocation = $this->settlementService->allocateSettlement($sale, $returnedAmount, $refundMethod);
 
             $saleReturn = PosSaleReturn::create([
@@ -118,10 +158,9 @@ class PosReturnService
             ]);
 
             foreach ($returnItems as $item) {
-                $saleItem = null;
-                if (! empty($item['pos_sale_item_id'])) {
-                    $saleItem = PosSaleItem::with('merchantProduct')->find($item['pos_sale_item_id']);
-                }
+                $saleItem = ! empty($item['pos_sale_item_id'])
+                    ? $saleItems->get($item['pos_sale_item_id'])
+                    : null;
 
                 $merchantProductId = $saleItem?->merchant_product_id ?? $item['merchant_product_id'] ?? null;
                 $productName = $saleItem?->product_name ?? $item['product_name'] ?? '';
@@ -143,7 +182,7 @@ class PosReturnService
 
                 // إرجاع المخزون وتسجيل حركة التلف إن كان الصنف غير صالح لإعادة البيع
                 if (! empty($merchantProductId)) {
-                    $product = MerchantProduct::find($merchantProductId);
+                    $product = $this->teamProduct($team, $merchantProductId);
                     if ($product) {
                         if (($item['item_condition'] ?? 'resellable') === 'resellable') {
                             $this->stockMovementService->recordSaleReturn(
@@ -178,13 +217,13 @@ class PosReturnService
             // ترحيل القيود المحاسبية
             $this->postReturnJournalEntry($team, $saleReturn, $sale);
 
-            // رصيد دائن للعميل إن اختار credit_note
-            if ($refundMethod === RefundMethod::CREDIT_NOTE && $sale->merchantCustomer) {
-                $sale->merchantCustomer->increment('credit_balance', $returnedAmount);
+            // رصيد دائن للعميل إن اختار credit_note — على العميل المرتبط بالفرع فقط
+            if ($refundMethod === RefundMethod::CREDIT_NOTE && $creditCustomer) {
+                $creditCustomer->increment('credit_balance', $returnedAmount);
             }
 
-            if ($allocation['receivable'] > 0 && $sale->merchantCustomer) {
-                $sale->merchantCustomer->decrement('balance', $allocation['receivable']);
+            if ($allocation['receivable'] > 0 && $creditCustomer) {
+                $creditCustomer->decrement('balance', $allocation['receivable']);
             }
 
             return $saleReturn->load('returnItems', 'exchangeItems');
@@ -211,14 +250,16 @@ class PosReturnService
                 throw new \InvalidArgumentException('يجب تحديد أو إنشاء عميل لتسجيل الرصيد الدائن باسمه.');
             }
 
-            if ($merchantCustomerId && ! $sale->merchant_customer_id) {
-                $sale->update(['merchant_customer_id' => $merchantCustomerId]);
-                $sale->refresh();
-            }
+            // لا نعدّل الفاتورة الأصلية عند الاستبدال.
+            $creditCustomerId = $sale->merchant_customer_id ?: $merchantCustomerId;
+            $creditCustomer = $creditCustomerId
+                ? MerchantCustomer::where('team_id', $team->id)->find($creditCustomerId)
+                : null;
+
             // التحقق من توافر مخزون الأصناف البديلة
             foreach ($exchangeItems as $item) {
                 if (! empty($item['merchant_product_id'])) {
-                    $product = MerchantProduct::find($item['merchant_product_id']);
+                    $product = $this->teamProduct($team, $item['merchant_product_id']);
                     if ($product) {
                         $requestedQty = (float) $item['quantity'];
                         $availableQty = (float) $product->stock_quantity;
@@ -229,28 +270,55 @@ class PosReturnService
                 }
             }
 
+            $saleLineIds = collect($returnItems)->pluck('pos_sale_item_id')->filter();
+
+            if ($saleLineIds->unique()->count() !== $saleLineIds->count()) {
+                throw new \InvalidArgumentException('لا يمكن تكرار نفس الصنف من الفاتورة أكثر من مرة في المرتجع الواحد.');
+            }
+
+            $saleItems = $this->resolveSaleItems($sale, $returnItems);
+
             // التحقق من أن الكميات المرتجعة لا تتجاوز الكميات المباعة في الفاتورة الأصلية (مع مراعاة المرتجعات السابقة)
             foreach ($returnItems as $item) {
                 if (! empty($item['pos_sale_item_id'])) {
-                    $saleItem = PosSaleItem::find($item['pos_sale_item_id']);
-                    if ($saleItem) {
-                        $originalQty = (float) $saleItem->quantity;
-                        $alreadyReturned = PosSaleReturnItem::where('pos_sale_item_id', $saleItem->id)
-                            ->whereHas('saleReturn', fn ($q) => $q->where('status', 'completed'))
-                            ->sum('quantity_returned');
-                        $maxReturnable = $originalQty - $alreadyReturned;
-                        $requestedQty = (float) $item['quantity_returned'];
+                    $saleItem = $saleItems->get($item['pos_sale_item_id']);
+                    $originalQty = (float) $saleItem->quantity;
+                    $alreadyReturned = PosSaleReturnItem::where('pos_sale_item_id', $saleItem->id)
+                        ->whereHas('saleReturn', fn ($q) => $q->where('status', 'completed'))
+                        ->sum('quantity_returned');
+                    $maxReturnable = $originalQty - $alreadyReturned;
+                    $requestedQty = (float) $item['quantity_returned'];
 
-                        if ($requestedQty > $maxReturnable) {
-                            throw new \InvalidArgumentException("الكمية المرتجعة للمنتج ({$saleItem->product_name}) هي " . number_format($requestedQty, 2) . "، ولكن المتبقي المتاح للإرجاع من الفاتورة هو " . number_format($maxReturnable, 2) . " فقط.");
-                        }
+                    if ($requestedQty > $maxReturnable) {
+                        throw new \InvalidArgumentException("الكمية المرتجعة للمنتج ({$saleItem->product_name}) هي " . number_format($requestedQty, 2) . "، ولكن المتبقي المتاح للإرجاع من الفاتورة هو " . number_format($maxReturnable, 2) . " فقط.");
                     }
                 }
             }
 
-            $returnedAmount = collect($returnItems)->sum(
-                fn ($i) => (float) $i['quantity_returned'] * (float) $i['unit_price']
-            );
+            $returnedAmount = collect($returnItems)->sum(function ($i) use ($saleItems) {
+                $line = ! empty($i['pos_sale_item_id']) ? $saleItems->get($i['pos_sale_item_id']) : null;
+                $unitPrice = $line ? (float) $line->unit_price : (float) ($i['unit_price'] ?? 0);
+
+                return (float) $i['quantity_returned'] * $unitPrice;
+            });
+
+            // أسعار الأصناف البديلة تُقرأ من قاعدة البيانات — لا تُؤخذ من الطلب.
+            $exchangeItems = collect($exchangeItems)->map(function ($item) use ($team) {
+                $product = ! empty($item['merchant_product_id'])
+                    ? $this->teamProduct($team, $item['merchant_product_id'])
+                    : null;
+
+                if (! $product) {
+                    throw new \InvalidArgumentException('أحد الأصناف البديلة غير صالح لهذا الفرع.');
+                }
+
+                $item['product_name'] = $product->name;
+                $item['unit_price'] = (float) $product->price;
+                $item['unit_cost'] = (float) $product->cost;
+
+                return $item;
+            })->all();
+
             $exchangeAmount = collect($exchangeItems)->sum(
                 fn ($i) => (float) $i['quantity'] * (float) $i['unit_price']
             );
@@ -260,6 +328,15 @@ class PosReturnService
             $refundedToCustomer   = 0.0;
             $chargedToCustomer    = 0.0;
             $creditNoteAmount     = 0.0;
+
+            // قواعد التسوية تُطبَّق على الفارق المسترد فعلياً، ولا يمكن تجاهل ردّ مستحق.
+            if ($priceDifference < -0.009) {
+                if ($refundMethod === RefundMethod::NONE) {
+                    throw new \InvalidArgumentException('يجب تحديد طريقة لردّ الفرق للعميل.');
+                }
+
+                $this->settlementService->validate($sale, abs($priceDifference), $refundMethod, $merchantCustomerId);
+            }
 
             if ($priceDifference < 0) {
                 // البضاعة البديلة أرخص → نُعطي العميل الفرق
@@ -293,10 +370,9 @@ class PosReturnService
 
             // تسجيل الأصناف المُرجَعة
             foreach ($returnItems as $item) {
-                $saleItem = null;
-                if (! empty($item['pos_sale_item_id'])) {
-                    $saleItem = PosSaleItem::with('merchantProduct')->find($item['pos_sale_item_id']);
-                }
+                $saleItem = ! empty($item['pos_sale_item_id'])
+                    ? $saleItems->get($item['pos_sale_item_id'])
+                    : null;
 
                 $merchantProductId = $saleItem?->merchant_product_id ?? $item['merchant_product_id'] ?? null;
                 $productName = $saleItem?->product_name ?? $item['product_name'] ?? '';
@@ -318,7 +394,7 @@ class PosReturnService
 
                 // إرجاع المخزون (تسجيل حركة الاستلام ثم الإتلاف في حال التلف)
                 if (! empty($merchantProductId)) {
-                    $product = MerchantProduct::find($merchantProductId);
+                    $product = $this->teamProduct($team, $merchantProductId);
                     if ($product) {
                         if (($item['item_condition'] ?? 'resellable') === 'resellable') {
                             $this->stockMovementService->record(
@@ -366,7 +442,7 @@ class PosReturnService
 
                 // صرف المخزون للصنف البديل
                 if (! empty($item['merchant_product_id'])) {
-                    $product = MerchantProduct::find($item['merchant_product_id']);
+                    $product = $this->teamProduct($team, $item['merchant_product_id']);
                     if ($product) {
                         $this->stockMovementService->record(
                             $team, $product,
@@ -382,9 +458,9 @@ class PosReturnService
             // القيود المحاسبية للاستبدال
             $this->postExchangeJournalEntry($team, $saleReturn, $sale);
 
-            // رصيد دائن للعميل إن كان الفارق لصالحه
-            if ($creditNoteAmount > 0 && $sale->merchantCustomer) {
-                $sale->merchantCustomer->increment('credit_balance', $creditNoteAmount);
+            // رصيد دائن للعميل إن كان الفارق لصالحه — داخل الفرع فقط
+            if ($creditNoteAmount > 0 && $creditCustomer) {
+                $creditCustomer->increment('credit_balance', $creditNoteAmount);
             }
 
             return $saleReturn->load('returnItems', 'exchangeItems');

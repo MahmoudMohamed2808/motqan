@@ -340,3 +340,31 @@ it('deletes user account and cascades to all related merchants and data', functi
     // Check logged out
     expect(Auth::check())->toBeFalse();
 });
+
+it('refuses to import a validly signed export belonging to another user', function () {
+    $victim = User::factory()->create(['address' => 'Victim address']);
+    $attacker = User::factory()->create(['address' => 'Own address']);
+
+    $data = [
+        'export_date' => now()->toISOString(),
+        'export_version' => '1.0',
+        'user_id' => $victim->id,
+        'user' => [
+            'name' => $victim->name,
+            'email' => $victim->email,
+            'address' => 'Stolen address',
+            'phone' => '01000000000',
+        ],
+        'merchants' => [],
+    ];
+    $data['signature'] = hash_hmac('sha256', json_encode($data, JSON_UNESCAPED_UNICODE), config('app.key'));
+
+    $tempFile = tempnam(sys_get_temp_dir(), 'import_other');
+    file_put_contents($tempFile, json_encode($data, JSON_UNESCAPED_UNICODE));
+    $file = new UploadedFile($tempFile, 'user_data.json', 'application/json', null, true);
+
+    $this->actingAs($attacker)->postJson('/api/user-data/import', ['data_file' => $file])
+        ->assertStatus(500);
+
+    expect($attacker->fresh()->address)->toBe('Own address');
+});

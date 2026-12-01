@@ -611,7 +611,7 @@
                             open: false, 
                             currency: '{{ \App\Helpers\CurrencyHelper::getMerchantCurrency() === "SAR" ? "USD" : "SAR" }}', 
                             amount: '', 
-                            rate: {{ \App\Helpers\CurrencyHelper::getMerchantCurrency() === "SAR" ? 3.75 : 140 }},
+                            rate: {{ \App\Helpers\CurrencyHelper::defaultExchangeRate() }},
                             get localAmount() {
                                 let amt = parseFloat(this.amount) || 0;
                                 let rt = parseFloat(this.rate) || 0;

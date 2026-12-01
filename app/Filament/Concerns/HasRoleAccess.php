@@ -50,19 +50,24 @@ trait HasRoleAccess
         }
 
         $allowedTeamRoles = static::allowedTeamRoles();
+        $requiresShopStaff = static::requiresShopStaff();
         $tenant = Filament::getTenant();
 
-        if ($allowedTeamRoles !== [] && $tenant instanceof Team) {
-            if (! $user->hasAnyTeamRole($allowedTeamRoles, $tenant)) {
+        // Shop pages must always be opened inside a team. Without this guard
+        // a customer (USER + member pivot) could reach POS/journals simply by
+        // visiting the page before a tenant is selected.
+        if ($allowedTeamRoles !== [] || $requiresShopStaff) {
+            if (! $tenant instanceof Team) {
                 return false;
             }
-        }
 
-        // No tenant selected yet (tenant picker, system pages) → fall back
-        // to the users.role check so navigation does not vanish. Data is
-        // still scoped by ApplyTenantScopes once a tenant is active.
-        if (static::requiresShopStaff() && $tenant instanceof Team) {
-            return $user->isShopStaff($tenant);
+            if ($allowedTeamRoles !== [] && ! $user->hasAnyTeamRole($allowedTeamRoles, $tenant)) {
+                return false;
+            }
+
+            if ($requiresShopStaff && ! $user->isShopStaff($tenant)) {
+                return false;
+            }
         }
 
         return true;

@@ -374,7 +374,11 @@ it('can export, delete, and import all merchant business data successfully', fun
     expect(MerchantPaymentAccount::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);
     expect(MerchantCustomer::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);
     expect(MerchantProduct::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);
-    expect(Account::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(2); // root + child
+    // The full chart (incl. customer/supplier sub-ledger leaves) is exported
+    // and restored — not just the two manually created accounts.
+    expect(Account::withoutGlobalScopes()->where('team_id', $team->id)->count())
+        ->toBe(count($exportedData['accounts']))
+        ->and(Account::withoutGlobalScopes()->where('team_id', $team->id)->where('code', '1000')->exists())->toBeTrue();
     expect(PosSale::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);
     expect(MerchantCustomerPayment::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);
     expect(JournalEntry::withoutGlobalScopes()->where('team_id', $team->id)->count())->toBe(1);

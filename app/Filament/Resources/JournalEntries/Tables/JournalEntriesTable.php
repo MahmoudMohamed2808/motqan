@@ -47,7 +47,8 @@ class JournalEntriesTable
             ])
             ->recordActions([
                 ViewAction::make(),
-                EditAction::make(),
+                EditAction::make()
+                    ->visible(fn (\App\Models\JournalEntry $record) => $record->status === \App\Enums\JournalEntryStatus::DRAFT),
             ])
             ->toolbarActions([
                 BulkAction::make('exportExcel')

@@ -17,6 +17,8 @@ class PosSale extends Model
         'sale_number',
         'merchant_customer_id',
         'total_amount',
+        'taxable_amount',
+        'vat_amount',
         'paid_amount',
         'credit_amount',
         'customer_credit_applied',
@@ -31,6 +33,8 @@ class PosSale extends Model
 
     protected $casts = [
         'total_amount' => 'decimal:2',
+        'taxable_amount' => 'decimal:2',
+        'vat_amount' => 'decimal:2',
         'paid_amount' => 'decimal:2',
         'credit_amount' => 'decimal:2',
         'customer_credit_applied' => 'decimal:2',

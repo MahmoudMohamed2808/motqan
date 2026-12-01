@@ -107,6 +107,10 @@ class InventoryCountService
      */
     public function approveAndPost(InventoryCount $count, Team $team): InventoryCount
     {
+        if ((int) $count->team_id !== (int) $team->id) {
+            throw new InvalidArgumentException('الجرد لا ينتمي إلى هذا الفرع');
+        }
+
         if (! $count->canBeApproved()) {
             throw new InvalidArgumentException('يجب إكمال الجرد قبل الاعتماد');
         }
@@ -123,7 +127,7 @@ class InventoryCountService
                     continue; // لا فارق
                 }
 
-                $product = MerchantProduct::find($item->merchant_product_id);
+                $product = MerchantProduct::where('team_id', $team->id)->find($item->merchant_product_id);
                 if (! $product) {
                     continue;
                 }
@@ -191,6 +195,10 @@ class InventoryCountService
 
     public function repostJournalEntry(InventoryCount $count, Team $team): \App\Models\JournalEntry
     {
+        if ((int) $count->team_id !== (int) $team->id) {
+            throw new \InvalidArgumentException('الجرد لا ينتمي إلى هذا الفرع');
+        }
+
         if ($count->status !== InventoryCountStatus::APPROVED) {
             throw new \InvalidArgumentException('لا يمكن إعادة ترحيل قيد لجرد غير معتمد.');
         }

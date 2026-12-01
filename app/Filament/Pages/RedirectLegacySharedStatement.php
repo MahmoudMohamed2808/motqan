@@ -4,8 +4,9 @@ namespace App\Filament\Pages;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
-use App\Models\MerchantCustomerStatementShare;
+use App\Services\CustomerStatementShareService;
 use BackedEnum;
+use Illuminate\Support\Facades\Auth;
 use Filament\Pages\Page;
 use Filament\Support\Icons\Heroicon;
 
@@ -58,8 +59,12 @@ class RedirectLegacySharedStatement extends Page
             }
         }
 
-        if ($shareId > 0) {
-            $share = MerchantCustomerStatementShare::query()->find($shareId);
+        if ($shareId > 0 && Auth::user()) {
+            // لا نكشف وجود مشاركة لا يملكها المستخدم عبر إعادة التوجيه.
+            $share = app(CustomerStatementShareService::class)
+                ->activeSharesQueryForUser(Auth::user())
+                ->whereKey($shareId)
+                ->first();
 
             if ($share?->uuid) {
                 $this->redirect(ViewSharedCustomerStatement::statementUrl($share->uuid));

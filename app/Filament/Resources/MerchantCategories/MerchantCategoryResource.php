@@ -27,7 +27,9 @@ class MerchantCategoryResource extends Resource
 
     protected static function allowedRoles(): array
     {
-        return [UserType::USER, UserType::ADMIN];
+        // Categories belong to a shop branch: merchants must be able to
+        // manage them, customers use them on the personal side.
+        return [UserType::USER, UserType::MERCHANT, UserType::ADMIN];
     }
 
     protected static string|BackedEnum|null $navigationIcon = Heroicon::OutlinedTag;

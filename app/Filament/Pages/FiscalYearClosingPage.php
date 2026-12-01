@@ -87,7 +87,7 @@ class FiscalYearClosingPage extends Page implements HasForms
 
         try {
             $this->preview = app(FiscalYearClosingService::class)
-                ->prepare($team, (int) $data['fiscal_year']);
+                ->prepare($team, (int) $data['fiscal_year'], $data['notes'] ?? null);
 
             Notification::make()
                 ->title('تم حساب الأرباح والمصروفات')
@@ -108,9 +108,12 @@ class FiscalYearClosingPage extends Page implements HasForms
 
         $team = Filament::getTenant();
 
+        // Never trust the Livewire model state — re-query inside the tenant.
+        $closing = FiscalYearClosing::where('team_id', $team?->id)->findOrFail($this->preview->id);
+
         try {
             $result = app(FiscalYearClosingService::class)
-                ->post($this->preview, $team);
+                ->post($closing, $team);
 
             $this->preview = null;
             $this->form->fill(['fiscal_year' => now()->year - 1]);
@@ -127,8 +130,8 @@ class FiscalYearClosingPage extends Page implements HasForms
 
     public function repostClosing(int $closingId): void
     {
-        $closing = FiscalYearClosing::findOrFail($closingId);
         $team = Filament::getTenant();
+        $closing = FiscalYearClosing::where('team_id', $team?->id)->findOrFail($closingId);
 
         try {
             $result = app(FiscalYearClosingService::class)->post($closing, $team);

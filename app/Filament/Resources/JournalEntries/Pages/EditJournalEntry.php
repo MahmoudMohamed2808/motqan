@@ -17,7 +17,8 @@ class EditJournalEntry extends EditRecord
     {
         return [
             ViewAction::make(),
-            DeleteAction::make(),
+            DeleteAction::make()
+                ->visible(fn () => $this->record->status === JournalEntryStatus::DRAFT),
         ];
     }
 

@@ -61,6 +61,18 @@ class CurrencyHelper
         return 'SAR';
     }
 
+    /** Rate for the currency shown first in the POS exchange widget. */
+    public static function defaultExchangeRate(): float
+    {
+        return match (self::getMerchantCurrency()) {
+            'YER' => 140.0,
+            'SAR' => 3.75,
+            'USD' => 0.27,
+            'EGP' => 12.5,
+            default => 1.0,
+        };
+    }
+
     /**
      * Retrieve active customer (authenticated user) currency.
      */

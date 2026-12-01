@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchantPaymentTransactions;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchantPaymentTransactions\Pages\CreateUserMerchantPaymentTransaction;
 use App\Filament\Resources\UserMerchantPaymentTransactions\Pages\EditUserMerchantPaymentTransaction;
 use App\Filament\Resources\UserMerchantPaymentTransactions\Pages\ListUserMerchantPaymentTransactions;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantPaymentTransactionResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchantPaymentTransaction::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUser(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {

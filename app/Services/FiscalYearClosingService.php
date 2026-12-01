@@ -20,7 +20,7 @@ class FiscalYearClosingService
     /**
      * حساب الأرصدة وإعداد مسودة الإغلاق (بدون ترحيل).
      */
-    public function prepare(Team $team, int $fiscalYear): FiscalYearClosing
+    public function prepare(Team $team, int $fiscalYear, ?string $notes = null): FiscalYearClosing
     {
         $postedClosing = FiscalYearClosing::where('team_id', $team->id)
             ->where('fiscal_year', $fiscalYear)
@@ -49,7 +49,7 @@ class FiscalYearClosingService
                 'net_income'               => $netIncome,
                 'retained_earnings_before' => $retainedEarningsBefore,
                 'retained_earnings_after'  => $retainedEarningsBefore + $netIncome,
-                'notes'                    => null,
+                'notes'                    => $notes,
                 'closed_by'                => null,
             ]
         );
@@ -62,6 +62,10 @@ class FiscalYearClosingService
      */
     public function post(FiscalYearClosing $closing, Team $team): FiscalYearClosing
     {
+        if ((int) $closing->team_id !== (int) $team->id) {
+            throw new InvalidArgumentException('الإغلاق لا ينتمي إلى هذا الفرع');
+        }
+
         $closing->load('journalEntry');
         if ($closing->isPosted() && $closing->journalEntry && $closing->journalEntry->status !== \App\Enums\JournalEntryStatus::VOID) {
             throw new InvalidArgumentException('تم ترحيل الإغلاق مسبقاً.');
@@ -92,7 +96,16 @@ class FiscalYearClosingService
             }
 
             // 3. نقل صافي الدخل من 3005 → 3002 (الأرباح المحتجزة)
-            $netIncome = (float) $closing->net_income;
+            // يُعاد الحساب داخل المعاملة حتى لا نستخدم رقماً قديماً من المعاينة.
+            [$currentRevenue, $currentExpense] = $this->calculateRevenueAndExpense($team, $fiscalYear);
+            $netIncome = $currentRevenue - $currentExpense;
+
+            $closing->update([
+                'total_revenue'           => $currentRevenue,
+                'total_expense'           => $currentExpense,
+                'net_income'              => $netIncome,
+                'retained_earnings_after' => (float) $closing->retained_earnings_before + $netIncome,
+            ]);
             if ($netIncome > 0) {
                 // ربح: مدين 3005 / دائن 3002
                 $lines[] = ['account_code' => '3005', 'debit_amount'  => $netIncome, 'description' => 'نقل صافي الربح إلى الأرباح المحتجزة'];
@@ -111,6 +124,8 @@ class FiscalYearClosingService
             $journalEntry = $this->accountingService->post(
                 $team, $lines,
                 "قيد الإغلاق السنوي — {$fiscalYear}",
+                FiscalYearClosing::class,
+                $closing->id,
             );
 
             $closing->update([

@@ -67,7 +67,7 @@ class PosSaleReturnSettlementService
         };
     }
 
-    public function validate(PosSale $sale, float $returnedAmount, RefundMethod $method): void
+    public function validate(PosSale $sale, float $returnedAmount, RefundMethod $method, ?int $merchantCustomerId = null): void
     {
         if ($returnedAmount <= 0) {
             throw new \InvalidArgumentException('يجب أن تكون قيمة المُرجَع أكبر من صفر.');
@@ -99,7 +99,7 @@ class PosSaleReturnSettlementService
         $allocation = $this->allocateSettlement($sale, $returnedAmount, $method);
 
         if ($method === RefundMethod::CREDIT_NOTE) {
-            $this->validateCreditNote($sale, $returnedAmount);
+            $this->validateCreditNote($sale, $returnedAmount, $merchantCustomerId);
 
             return;
         }
@@ -112,7 +112,7 @@ class PosSaleReturnSettlementService
         }
 
         if ($allocation['receivable'] > 0) {
-            if (! $sale->merchant_customer_id) {
+            if (! $sale->merchant_customer_id && ! $merchantCustomerId) {
                 throw new \InvalidArgumentException('يجب أن تكون الفاتورة مرتبطة بعميل لخصم المبلغ من كشف الحساب.');
             }
 
@@ -297,9 +297,9 @@ class PosSaleReturnSettlementService
         ];
     }
 
-    protected function validateCreditNote(PosSale $sale, float $returnedAmount): void
+    protected function validateCreditNote(PosSale $sale, float $returnedAmount, ?int $merchantCustomerId = null): void
     {
-        if (! $sale->merchant_customer_id) {
+        if (! $sale->merchant_customer_id && ! $merchantCustomerId) {
             throw new \InvalidArgumentException('يجب تحديد أو ربط عميل لتسجيل الرصيد الدائن.');
         }
 

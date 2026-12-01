@@ -5,7 +5,10 @@ namespace App\Filament\Resources\MerchantProducts;
 use App\Enums\TeamRole;
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Resources\MerchantProducts\Pages\CreateMerchantProduct;
+use App\Filament\Resources\MerchantProducts\Pages\EditMerchantProduct;
 use App\Filament\Resources\MerchantProducts\Pages\ListMerchantProducts;
+use App\Filament\Resources\MerchantProducts\Pages\ViewMerchantProduct;
 use App\Filament\Resources\MerchantProducts\Schemas\MerchantProductForm;
 use App\Filament\Resources\MerchantProducts\Schemas\MerchantProductInfolist;
 use App\Filament\Resources\MerchantProducts\Tables\MerchantProductsTable;
@@ -80,6 +83,9 @@ class MerchantProductResource extends Resource
     {
         return [
             'index' => ListMerchantProducts::route('/'),
+            'create' => CreateMerchantProduct::route('/create'),
+            'view' => ViewMerchantProduct::route('/{record}'),
+            'edit' => EditMerchantProduct::route('/{record}/edit'),
         ];
     }
 }

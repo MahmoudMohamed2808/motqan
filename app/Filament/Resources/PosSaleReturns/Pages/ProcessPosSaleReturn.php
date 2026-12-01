@@ -64,8 +64,10 @@ class ProcessPosSaleReturn extends Page implements HasForms
                                 }
                                 $team = Filament::getTenant();
                                 $sale = PosSale::where('team_id', $team->id)
-                                    ->where('sale_number', ltrim($state, '0'))
-                                    ->orWhere('sale_number', $state)
+                                    ->where(function ($query) use ($state) {
+                                        $query->where('sale_number', ltrim($state, '0'))
+                                            ->orWhere('sale_number', $state);
+                                    })
                                     ->with(['items.merchantProduct', 'items.returnItems.saleReturn', 'merchantCustomer', 'returns'])
                                     ->first();
                                 $this->selectedSale = $sale;
@@ -271,11 +273,17 @@ class ProcessPosSaleReturn extends Page implements HasForms
                             ->options(function (Get $get): array {
                                 $type = $get('return_type');
                                 if ($type === ReturnType::EXCHANGE->value) {
-                                    return [
-                                        RefundMethod::CASH->value        => 'استرداد الفرق نقداً',
-                                        RefundMethod::CREDIT_NOTE->value => 'رصيد دائن للعميل',
-                                        RefundMethod::NONE->value        => 'بدون استرداد (نفس القيمة)',
-                                    ];
+                                    if (! $this->selectedSale) {
+                                        return [];
+                                    }
+
+                                    // نفس قواعد التسوية الخاصة بالفاتورة الأصلية،
+                                    // مع خيار "بدون استرداد" حين لا يوجد فرق مستحق.
+                                    $methods = app(PosSaleReturnSettlementService::class)
+                                        ->allowedRefundMethods($this->selectedSale);
+                                    $methods[RefundMethod::NONE->value] = 'بدون استرداد (نفس القيمة)';
+
+                                    return $methods;
                                 }
                                 if (! $this->selectedSale) {
                                     return [];
@@ -338,7 +346,7 @@ class ProcessPosSaleReturn extends Page implements HasForms
 
                         Select::make('merchant_customer_id')
                             ->label('العميل المستلم للرصيد الدائن')
-                            ->options(fn () => \App\Models\MerchantCustomer::pluck('name', 'id'))
+                            ->options(fn () => \App\Models\MerchantCustomer::where('team_id', Filament::getTenant()?->id)->pluck('name', 'id'))
                             ->searchable()
                             ->preload()
                             ->live()
@@ -354,7 +362,7 @@ class ProcessPosSaleReturn extends Page implements HasForms
                                 TextInput::make('name')->label('الاسم')->required(),
                                 TextInput::make('phone')->label('الهاتف'),
                             ])
-                            ->createOptionUsing(fn (array $data) => \App\Models\MerchantCustomer::create($data)->id)
+                            ->createOptionUsing(fn (array $data) => \App\Models\MerchantCustomer::create($data + ['team_id' => Filament::getTenant()?->id])->id)
                             ->columnSpanFull(),
 
                         // ── أصناف الاستبدال (تظهر فقط عند الاستبدال) ──────────
@@ -369,13 +377,15 @@ class ProcessPosSaleReturn extends Page implements HasForms
                                     ->schema([
                                         Select::make('merchant_product_id')
                                             ->label('المنتج البديل')
-                                            ->options(fn () => MerchantProduct::where('is_active', true)->pluck('name', 'id'))
+                                            ->options(fn () => MerchantProduct::where('team_id', Filament::getTenant()?->id)
+                                                ->where('is_active', true)
+                                                ->pluck('name', 'id'))
                                             ->searchable()
                                             ->required()
                                             ->live()
                                             ->afterStateUpdated(function ($state, Set $set): void {
                                                 if (! $state) return;
-                                                $product = MerchantProduct::find($state);
+                                                $product = MerchantProduct::where('team_id', Filament::getTenant()?->id)->find($state);
                                                 if ($product) {
                                                     $set('product_name', $product->name);
                                                     $set('unit_price', (float) $product->price);
@@ -395,7 +405,8 @@ class ProcessPosSaleReturn extends Page implements HasForms
                                             ->label('سعر الوحدة')
                                             ->numeric()
                                             ->prefix(fn () => \App\Helpers\CurrencyHelper::getSymbol())
-                                            ->required()
+                                            ->disabled()
+                                            ->dehydrated(true)
                                             ->live(),
 
                                         TextInput::make('product_name')->hidden()->dehydrated(true),
@@ -543,9 +554,12 @@ class ProcessPosSaleReturn extends Page implements HasForms
             ]);
 
         } catch (\Throwable $e) {
+            report($e);
             Notification::make()
                 ->title('خطأ في المعالجة')
-                ->body($e->getMessage())
+                ->body($e instanceof \InvalidArgumentException
+                    ? $e->getMessage()
+                    : 'حدث خطأ غير متوقع. يرجى المحاولة لاحقاً.')
                 ->danger()
                 ->send();
         }

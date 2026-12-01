@@ -325,9 +325,12 @@ class PosTerminal extends Page implements HasForms
             $this->showReceiptId = $sale->id;
             $this->dispatch('open-receipt-modal');
         } catch (\Throwable $e) {
+            report($e);
             Notification::make()
                 ->title('خطأ في البيع')
-                ->body($e->getMessage())
+                ->body($e instanceof \InvalidArgumentException
+                    ? $e->getMessage()
+                    : 'حدث خطأ غير متوقع. يرجى المحاولة لاحقاً.')
                 ->danger()
                 ->send();
         }
@@ -368,24 +371,15 @@ class PosTerminal extends Page implements HasForms
 
     public function getMerchantTaxNumber(): ?string
     {
-        if (auth()->check() && !empty(auth()->user()->tax_number)) {
-            return auth()->user()->tax_number;
-        }
-
+        // الرقم الضريبي خاص بالبائع (مالك الفرع) وليس لأي موظف مسجّل دخوله.
         $tenant = Filament::getTenant();
-        if ($tenant) {
-            $owner = $tenant->members()->wherePivot('role', 'owner')->first();
-            if ($owner && !empty($owner->tax_number)) {
-                return $owner->tax_number;
-            }
-
-            $member = $tenant->members()->whereNotNull('tax_number')->where('tax_number', '<>', '')->first();
-            if ($member) {
-                return $member->tax_number;
-            }
+        if (! $tenant) {
+            return null;
         }
 
-        return null;
+        $owner = $tenant->members()->wherePivot('role', 'owner')->first();
+
+        return ! empty($owner->tax_number) ? $owner->tax_number : null;
     }
 
     public function getReceiptQrCodeValue(PosSale $receipt): string
@@ -405,23 +399,28 @@ class PosTerminal extends Page implements HasForms
     public function getZatcaQrCodeValue(PosSale $receipt, ?string $vatNumber = null): string
     {
         $sellerName = Filament::getTenant()->name;
-        if (!$vatNumber) {
-            $vatNumber = $this->getMerchantTaxNumber() ?? '300123456700003';
+        if (! $vatNumber) {
+            throw new \InvalidArgumentException('لا يمكن إنشاء رمز ZATCA دون رقم ضريبي صحيح.');
         }
+
         $timestamp = $receipt->created_at->toIso8601String();
         $totalAmount = number_format((float) $receipt->total_amount, 2, '.', '');
-        $vatAmount = number_format((float) ($receipt->total_amount * 15 / 115), 2, '.', '');
+        // القيمة محفوظة على الفاتورة — لا تُعاد حسابها هنا.
+        $vatAmount = number_format((float) $receipt->vat_amount, 2, '.', '');
 
-        // Tag 1: Seller Name
-        $tlv1 = chr(1) . chr(strlen($sellerName)) . $sellerName;
-        // Tag 2: VAT Number
-        $tlv2 = chr(2) . chr(strlen($vatNumber)) . $vatNumber;
-        // Tag 3: Timestamp
-        $tlv3 = chr(3) . chr(strlen($timestamp)) . $timestamp;
-        // Tag 4: Total Amount
-        $tlv4 = chr(4) . chr(strlen($totalAmount)) . $totalAmount;
-        // Tag 5: VAT Amount
-        $tlv5 = chr(5) . chr(strlen($vatAmount)) . $vatAmount;
+        $tlv = '';
+        foreach ([
+            1 => $sellerName,
+            2 => $vatNumber,
+            3 => $timestamp,
+            4 => $totalAmount,
+            5 => $vatAmount,
+        ] as $tag => $value) {
+            if (strlen((string) $value) > 255) {
+                throw new \InvalidArgumentException('حقل رمز ZATCA طويل جداً: '.$tag);
+            }
+            $tlv .= chr($tag) . chr(strlen((string) $value)) . $value;
+        }
 
         $tlv = $tlv1 . $tlv2 . $tlv3 . $tlv4 . $tlv5;
 
@@ -443,7 +442,7 @@ class PosTerminal extends Page implements HasForms
 
     public function addProduct(int $productId): void
     {
-        $product = MerchantProduct::find($productId);
+        $product = MerchantProduct::where('team_id', Filament::getTenant()?->id)->where('is_active', true)->find($productId);
 
         if (! $product) {
             Notification::make()
@@ -521,7 +520,7 @@ class PosTerminal extends Page implements HasForms
         $productId = $item['merchant_product_id'] ?? null;
 
         if ($productId) {
-            $product = MerchantProduct::find($productId);
+            $product = MerchantProduct::where('team_id', Filament::getTenant()?->id)->where('is_active', true)->find($productId);
             if ($product) {
                 $newQty = ($item['quantity'] ?? 1) + 1;
                 if ($newQty > (float) $product->stock_quantity) {
@@ -728,7 +727,9 @@ class PosTerminal extends Page implements HasForms
         // التحقق من توافر المخزون
         foreach ($items as $item) {
             if (! empty($item['merchant_product_id'])) {
-                $product = MerchantProduct::find($item['merchant_product_id']);
+                $product = MerchantProduct::where('team_id', Filament::getTenant()?->id)
+                    ->where('is_active', true)
+                    ->find($item['merchant_product_id']);
                 if ($product) {
                     $requestedQty = (float) ($item['quantity'] ?? 0);
                     $availableQty = (float) $product->stock_quantity;
@@ -765,6 +766,14 @@ class PosTerminal extends Page implements HasForms
         }
 
         $paymentMethod = $data['payment_method'] ?? 'cash';
+
+        // لا يُكتمل بيع نقدي بمبلغ مقدم أقل من المستحق.
+        if ($paymentType === SalePaymentType::CASH->value
+            && $paymentMethod === 'cash'
+            && $netDue > 0
+            && (float) ($data['cash_tendered'] ?? 0) < $netDue - 0.009) {
+            return 'المبلغ المقدم نقداً أقل من المبلغ المستحق';
+        }
 
         if ($paymentType !== SalePaymentType::CREDIT->value
             && $netDue > 0

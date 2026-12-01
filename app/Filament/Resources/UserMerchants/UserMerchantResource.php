@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchants;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchants\Pages\CreateUserMerchant;
 use App\Filament\Resources\UserMerchants\Pages\EditUserMerchant;
 use App\Filament\Resources\UserMerchants\Pages\ListUserMerchants;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchant::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUser(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {
@@ -50,7 +58,8 @@ class UserMerchantResource extends Resource
 
     public static function getNavigationBadge(): ?string
     {
-        return UserMerchant::count();
+        // احترام نطاق الفرع ونطاق المستخدم نفسه.
+        return (string) (static::getEloquentQuery()->count() ?: '');
     }
     public static function getPluralModelLabel(): string
     {

@@ -3,6 +3,7 @@
 namespace App\Models;
 
 // use Illuminate\Contracts\Auth\MustVerifyEmail;
+use App\Enums\TeamRole;
 use App\Enums\UserType;
 use App\Models\Concerns\HasUserRole;
 use Filament\Models\Contracts\FilamentUser;
@@ -203,7 +204,9 @@ class User extends Authenticatable implements FilamentUser, HasTenants
             'slug' => 'personal-'.$this->id,
         ]);
 
-        $team->members()->attach($this, ['role' => 'owner']);
+        // A personal team only scopes the customer's own data (budgets,
+        // statements, ...). It must never grant merchant/owner privileges.
+        $team->members()->attach($this, ['role' => TeamRole::MEMBER->value]);
 
         return $team;
     }
@@ -216,7 +219,9 @@ class User extends Authenticatable implements FilamentUser, HasTenants
     {
         $query = $this->teams();
 
-        if ($this->isUser()) {
+        // Portal customers get a single personal team. Staff members (also
+        // users.role=USER) must see every branch they belong to.
+        if ($this->isUser() && ! (bool) ($this->is_staff ?? false)) {
             $query->limit(1);
         }
 

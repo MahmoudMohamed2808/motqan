@@ -35,6 +35,13 @@ class UserDataImportService
                 throw new \Exception('البيانات تالفة أو تم التلاعب بها. التوقيع الرقمي غير صحيح.');
             }
 
+            // التوقيع يثبت أن الملف من النظام، لكنه لا يربطه بالمستخدم الحالي.
+            // بدونه يمكن استيراد ملف مستخدم آخر ونسخ بياناته إلى حسابنا.
+            if ((isset($data['user_id']) && (int) $data['user_id'] !== (int) $user->id)
+                || (isset($data['user']['email']) && $data['user']['email'] !== $user->email)) {
+                throw new \Exception('ملف البيانات لا يخص هذا الحساب.');
+            }
+
             // Additional integrity checks
             $this->validateDataIntegrity($data);
 

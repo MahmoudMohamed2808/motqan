@@ -716,11 +716,14 @@ class ChartOfAccountsSyncService
 
     // شجرة تالفة: الأب أصبح داخل فرع الابن — نفصله أولاً
     if ($parent->isDescendantOf($account)) {
-      Account::where('id', $parent->id)->update(['parent_id' => null]);
+      $parent->parent_id = null;
+      $parent->save();
       $parent->refresh();
     }
 
-    Account::where('id', $account->id)->update(['parent_id' => $parent->id]);
+    // حفظ عبر النموذج حتى تحدّث Kalnoy NodeTrait قيم _lft/_rgt.
+    $account->parent_id = $parent->id;
+    $account->save();
     $account->refresh();
   }
 

@@ -3,6 +3,7 @@
 use App\Enums\UserType;
 use App\Filament\Pages\FiscalYearClosingPage;
 use App\Filament\Pages\PosTerminal;
+use App\Filament\Resources\Accounts\Pages\ManageAccountsTree;
 use App\Filament\Resources\Budgets\BudgetResource;
 use App\Filament\Resources\JournalEntries\JournalEntryResource;
 use App\Filament\Resources\PosSales\PosSaleResource;
@@ -10,6 +11,7 @@ use App\Models\Team;
 use App\Models\User;
 use Filament\Facades\Filament;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Illuminate\Support\Str;
 
 uses(RefreshDatabase::class);
@@ -93,4 +95,84 @@ it('denies shop pages to portal customers (USER + member pivot, no staff flag)',
         ->and(PosSaleResource::canAccess())->toBeFalse()
         ->and(JournalEntryResource::canAccess())->toBeFalse()
         ->and(BudgetResource::canAccess())->toBeTrue();
+});
+
+it('denies portal customers access to shop pages when no tenant is selected', function () {
+    [$user] = makeTeamWithMember(UserType::USER->value, 'member', false);
+
+    $this->actingAs($user);
+    Filament::setTenant(null);
+
+    expect(PosTerminal::canAccess())->toBeFalse()
+        ->and(JournalEntryResource::canAccess())->toBeFalse()
+        ->and(ManageAccountsTree::canAccess())->toBeFalse();
+});
+
+it('denies shop staff access to shop pages when no tenant is selected', function () {
+    [$user] = makeTeamWithMember(UserType::USER->value, 'member', true);
+
+    $this->actingAs($user);
+    Filament::setTenant(null);
+
+    expect(PosTerminal::canAccess())->toBeFalse()
+        ->and(JournalEntryResource::canAccess())->toBeFalse();
+});
+
+it('does not turn a registered customer into shop staff through the personal team', function () {
+    $user = User::factory()->create(['role' => UserType::USER->value, 'is_staff' => false]);
+    $personalTeam = $user->createPersonalTeam();
+
+    $this->actingAs($user);
+    Filament::setTenant($personalTeam);
+
+    expect($user->fresh()->teams()->first()->pivot->role)->toBe('member')
+        ->and($user->isShopStaff($personalTeam))->toBeFalse()
+        ->and(PosTerminal::canAccess())->toBeFalse()
+        ->and(JournalEntryResource::canAccess())->toBeFalse()
+        ->and(FiscalYearClosingPage::canAccess())->toBeFalse()
+        ->and(BudgetResource::canAccess())->toBeTrue();
+});
+
+it('lets system admin open the accounts tree without a tenant', function () {
+    $admin = User::factory()->admin()->create();
+
+    $this->actingAs($admin);
+    Filament::setTenant(null);
+
+    expect(ManageAccountsTree::canAccess())->toBeTrue();
+});
+
+it('denies printing barcodes of a tenant the user does not belong to', function () {
+    [$user] = makeTeamWithMember(UserType::USER->value, 'member', true);
+    $otherTeam = Team::create(['name' => 'Other', 'slug' => 'other-'.Str::random(6)]);
+    $productId = DB::table('merchant_products')->insertGetId([
+        'team_id' => $otherTeam->id,
+        'name' => 'Other product',
+        'price' => 10,
+        'cost' => 5,
+        'stock_quantity' => 0,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('merchant.products.print-barcodes', ['tenant' => $otherTeam->slug, 'ids' => [$productId]]))
+        ->assertForbidden();
+});
+
+it('lets shop staff print barcodes for their own tenant', function () {
+    [$user, $team] = makeTeamWithMember(UserType::USER->value, 'member', true);
+    $productId = DB::table('merchant_products')->insertGetId([
+        'team_id' => $team->id,
+        'name' => 'Own product',
+        'price' => 10,
+        'cost' => 5,
+        'stock_quantity' => 0,
+        'created_at' => now(),
+        'updated_at' => now(),
+    ]);
+
+    $this->actingAs($user)
+        ->get(route('merchant.products.print-barcodes', ['tenant' => $team->slug, 'ids' => [$productId]]))
+        ->assertOk();
 });

@@ -66,9 +66,10 @@ class ManageAccountsTree extends NestedsetPage
 
         $tenant = filament()->getTenant();
 
-        // No tenant yet → allow navigation; data stays tenant-scoped.
+        // The accounts tree is merchant data: it must never be reachable
+        // before a tenant is selected, even if data is tenant-scoped later.
         if (! $tenant instanceof Team) {
-            return true;
+            return false;
         }
 
         if (! $user->hasAnyTeamRole([TeamRole::OWNER, TeamRole::ADMIN], $tenant)) {

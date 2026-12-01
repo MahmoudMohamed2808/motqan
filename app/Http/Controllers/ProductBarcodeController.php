@@ -4,6 +4,7 @@ namespace App\Http\Controllers;
 
 use App\Models\MerchantProduct;
 use App\Models\Team;
+use App\Models\User;
 use Illuminate\Http\Request;
 
 class ProductBarcodeController extends Controller
@@ -12,6 +13,14 @@ class ProductBarcodeController extends Controller
     {
         // Resolve tenant
         $tenant = Team::where('slug', $tenantSlug)->firstOrFail();
+
+        // This route sits outside Filament, so it is not covered by
+        // HasRoleAccess. Enforce the same tenant + staff rules here.
+        $user = $request->user();
+        if (! $user instanceof User
+            || (! $user->isAdmin() && (! $user->canAccessTenant($tenant) || ! $user->isShopStaff($tenant)))) {
+            abort(403);
+        }
 
         // Validate IDs
         $ids = $request->input('ids');

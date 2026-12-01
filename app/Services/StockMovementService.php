@@ -31,15 +31,24 @@ class StockMovementService
         static::$skipProductEvents = true;
 
         try {
+            $product->refresh();
             $quantityBefore = (float) $product->stock_quantity;
             $direction = $type->direction();
             $totalCost = $quantity * $unitCost;
 
-            // تحديث الرصيد
+            // تحديث الرصيد — عملية شرطية واحدة تمنع الرصيد السالب حتى مع التزامن.
             if ($direction === 'in') {
                 $product->increment('stock_quantity', $quantity);
             } else {
-                $product->decrement('stock_quantity', $quantity);
+                $updated = MerchantProduct::whereKey($product->id)
+                    ->where('stock_quantity', '>=', $quantity)
+                    ->decrement('stock_quantity', $quantity);
+
+                if ($updated === 0) {
+                    throw new \InvalidArgumentException(
+                        'المخزون غير كافٍ للمنتج ('.$product->name.'). الرصيد الحالي: '.number_format($quantityBefore, 2)
+                    );
+                }
             }
 
             $quantityAfter = (float) $product->fresh()->stock_quantity;

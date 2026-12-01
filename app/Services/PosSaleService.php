@@ -52,21 +52,24 @@ class PosSaleService
                     throw new \InvalidArgumentException('يجب اختيار عميل لاستخدام الرصيد الفائض');
                 }
 
-                if ($customerCreditApplied > (float) $customer->credit_balance) {
-                    throw new \InvalidArgumentException('الرصيد الفائض للعميل غير كافٍ');
-                }
-
                 if ($customerCreditApplied > $totalAmount) {
                     throw new \InvalidArgumentException('لا يمكن خصم رصيد فائض أكبر من إجمالي الفاتورة');
                 }
 
-                $customer->decrement('credit_balance', $customerCreditApplied);
+                // خصم شرطي ذري يمنع إنفاق نفس الرصيد مرتين في طلبين متزامنين.
+                $debited = MerchantCustomer::whereKey($customer->id)
+                    ->where('credit_balance', '>=', $customerCreditApplied)
+                    ->decrement('credit_balance', $customerCreditApplied);
+
+                if ($debited === 0) {
+                    throw new \InvalidArgumentException('الرصيد الفائض للعميل غير كافٍ');
+                }
             }
 
             // التحقق من توافر المخزون لجميع المنتجات في قاعدة البيانات
             foreach ($items as $item) {
                 if (! empty($item['merchant_product_id'])) {
-                    $product = MerchantProduct::find($item['merchant_product_id']);
+                    $product = MerchantProduct::where('team_id', $team->id)->find($item['merchant_product_id']);
                     if ($product) {
                         $requestedQty = (float) $item['quantity'];
                         $availableQty = (float) $product->stock_quantity;
@@ -91,22 +94,46 @@ class PosSaleService
                 SalePaymentType::PARTIAL => $paidAmount,
             };
 
-            $sale = PosSale::create([
-                'team_id' => $team->id,
-                'sale_number' => $this->generateSaleNumber($team),
-                'merchant_customer_id' => $customer?->id,
-                'total_amount' => $totalAmount,
-                'paid_amount' => $actualPaid,
-                'credit_amount' => $creditAmount,
-                'customer_credit_applied' => $customerCreditApplied,
-                'payment_type' => $paymentType,
-                'payment_method' => $paymentType === SalePaymentType::CREDIT ? null : $paymentMethod,
-                'merchant_payment_account_id' => $paymentType === SalePaymentType::CREDIT ? null : $merchantPaymentAccountId,
-                'payment_reference' => $paymentType === SalePaymentType::CREDIT ? null : $paymentReference,
-                'status' => 'completed',
-                'notes' => $notes,
-                'sold_by' => Auth::id(),
-            ]);
+            // الضريبة تُحسب مرة واحدة عند البيع وتُخزَّن على الفاتورة،
+            // حتى يتطابق القيد المحاسبي مع QR وصورة الإيصال لاحقاً.
+            $taxRegistered = $team->members()
+                ->wherePivot('role', 'owner')
+                ->whereNotNull('tax_number')
+                ->where('tax_number', '<>', '')
+                ->exists();
+            $vatAmount = $taxRegistered ? round($totalAmount * 15 / 115, 2) : 0.0;
+            $taxableAmount = $totalAmount - $vatAmount;
+
+            // إعادة المحاولة عند تصادم رقم الفاتورة مع عملية متزامنة.
+            $attempts = 0;
+            do {
+                try {
+                    $sale = PosSale::create([
+                        'team_id' => $team->id,
+                        'sale_number' => $this->generateSaleNumber($team),
+                        'merchant_customer_id' => $customer?->id,
+                        'total_amount' => $totalAmount,
+                        'taxable_amount' => $taxableAmount,
+                        'vat_amount' => $vatAmount,
+                        'paid_amount' => $actualPaid,
+                        'credit_amount' => $creditAmount,
+                        'customer_credit_applied' => $customerCreditApplied,
+                        'payment_type' => $paymentType,
+                        'payment_method' => $paymentType === SalePaymentType::CREDIT ? null : $paymentMethod,
+                        'merchant_payment_account_id' => $paymentType === SalePaymentType::CREDIT ? null : $merchantPaymentAccountId,
+                        'payment_reference' => $paymentType === SalePaymentType::CREDIT ? null : $paymentReference,
+                        'status' => 'completed',
+                        'notes' => $notes,
+                        'sold_by' => Auth::id(),
+                    ]);
+
+                    break;
+                } catch (\Illuminate\Database\QueryException $e) {
+                    if (++$attempts >= 3 || ! str_contains($e->getMessage(), 'Duplicate entry')) {
+                        throw $e;
+                    }
+                }
+            } while (true);
 
             foreach ($items as $item) {
                 $saleItem = PosSaleItem::create([
@@ -119,7 +146,7 @@ class PosSaleService
                 ]);
 
                 if (! empty($item['merchant_product_id'])) {
-                    $product = MerchantProduct::find($item['merchant_product_id']);
+                    $product = MerchantProduct::where('team_id', $team->id)->find($item['merchant_product_id']);
                     if ($product) {
                         $this->stockMovementService->recordSale(
                             $team, $product, (float) $item['quantity'], $sale
@@ -243,9 +270,18 @@ class PosSaleService
 
         $revenueLine = [
             'account_code' => ChartAccountCodes::SALES_REVENUE,
-            'credit_amount' => (float) $sale->total_amount,
+            'credit_amount' => (float) $sale->taxable_amount,
             'description' => 'إيرادات مبيعات',
         ];
+
+        $vatAmount = (float) $sale->vat_amount;
+        if ($vatAmount > 0) {
+            $lines[] = [
+                'account_code' => ChartAccountCodes::VAT_OUTPUT,
+                'credit_amount' => $vatAmount,
+                'description' => 'ضريبة قيمة مضافة مستحقة — بيع '.$sale->sale_number,
+            ];
+        }
 
         if ($sale->payment_type === SalePaymentType::CASH) {
             if ($sale->paid_amount > 0) {
@@ -402,9 +438,11 @@ class PosSaleService
 
     protected function generateSaleNumber(Team $team): string
     {
-        $lastSale = PosSale::where('team_id', $team->id)->orderByDesc('id')->first();
-        $nextNumber = $lastSale ? ((int) $lastSale->sale_number) + 1 : 1;
+        // MAX يبقى صحيحاً حتى لو حُذفت أحدث فاتورة، بخلاف orderByDesc('id').
+        $lastNumber = PosSale::where('team_id', $team->id)
+            ->selectRaw('MAX(CAST(sale_number AS UNSIGNED)) as max_number')
+            ->value('max_number');
 
-        return str_pad((string) $nextNumber, 7, '0', STR_PAD_LEFT);
+        return str_pad((string) (((int) $lastNumber) + 1), 7, '0', STR_PAD_LEFT);
     }
 }

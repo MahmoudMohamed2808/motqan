@@ -6,6 +6,7 @@ use App\Models\MerchantProduct;
 use App\Models\MerchantCustomer;
 use App\Services\PosSaleService;
 use App\Services\PosReturnService;
+use App\Support\ChartAccountCodes;
 use App\Enums\SalePaymentType;
 use App\Enums\RefundMethod;
 use App\Enums\ReturnType;
@@ -340,7 +341,7 @@ it('prevents returning a quantity when previous partial returns already returned
     );
 });
 
-it('requires a customer when refunding via credit note for cash sale and updates the sale customer', function () {
+it('requires a customer when refunding via credit note without reassigning the original sale', function () {
     $sale = $this->saleService->createSale(
         $this->team,
         [
@@ -399,11 +400,12 @@ it('requires a customer when refunding via credit note for cash sale and updates
         $customer->id
     );
 
-    expect($sale->fresh()->merchant_customer_id)->toBe($customer->id);
-    expect((float) $customer->fresh()->credit_balance)->toBe(15.00);
+    // المرتجع لا يعدّل الفاتورة الأصلية؛ الرصيد يُضاف للعميل المحدد فقط.
+    expect($sale->fresh()->merchant_customer_id)->toBeNull()
+        ->and((float) $customer->fresh()->credit_balance)->toBe(15.00);
 });
 
-it('records damaged return correctly without restoring final stock and posts to account 1202', function () {
+it('records damaged return correctly without restoring final stock and posts to the inventory variance account', function () {
     $sale = $this->saleService->createSale(
         $this->team,
         [
@@ -462,7 +464,7 @@ it('records damaged return correctly without restoring final stock and posts to 
         )
         ->get();
 
-    $damagedLine = $journalLines->first(fn ($line) => $line->account->code === '1202');
+    $damagedLine = $journalLines->first(fn ($line) => $line->account->code === ChartAccountCodes::INVENTORY_VARIANCE);
     expect($damagedLine)->not->toBeNull();
     expect((float) $damagedLine->debit_amount)->toBe(10.00);
 });
@@ -828,4 +830,85 @@ it('splits partial sale returns between receivable and cash', function () {
     expect((float) $saleReturn->refunded_to_customer)->toBe(40.00);
     expect((float) $saleReturn->receivable_reduction_amount)->toBe(60.00);
     expect((float) $customer->fresh()->balance)->toBe(0.00);
+});
+
+it('rejects a sale line that does not belong to the invoice being returned', function () {
+    $sale = $this->saleService->createSale(
+        $this->team,
+        [[
+            'merchant_product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'quantity' => 1.0,
+            'unit_price' => 15.00,
+        ]],
+        SalePaymentType::CASH,
+        15.00,
+        null,
+        'cash'
+    );
+
+    $otherSale = $this->saleService->createSale(
+        $this->team,
+        [[
+            'merchant_product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'quantity' => 1.0,
+            'unit_price' => 15.00,
+        ]],
+        SalePaymentType::CASH,
+        15.00,
+        null,
+        'cash'
+    );
+
+    $foreignLine = $otherSale->items->first();
+
+    expect(fn () => $this->returnService->processReturn(
+        $this->team,
+        $sale,
+        [[
+            'pos_sale_item_id' => $foreignLine->id,
+            'merchant_product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'quantity_returned' => 1.0,
+            'unit_price' => 15.00,
+            'unit_cost' => 10.00,
+            'item_condition' => 'resellable',
+        ]],
+        RefundMethod::CASH,
+    ))->toThrow(\InvalidArgumentException::class);
+});
+
+it('uses the stored invoice price even when the request sends a tampered price', function () {
+    $sale = $this->saleService->createSale(
+        $this->team,
+        [[
+            'merchant_product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'quantity' => 1.0,
+            'unit_price' => 15.00,
+        ]],
+        SalePaymentType::CASH,
+        15.00,
+        null,
+        'cash'
+    );
+
+    $saleReturn = $this->returnService->processReturn(
+        $this->team,
+        $sale,
+        [[
+            'pos_sale_item_id' => $sale->items->first()->id,
+            'merchant_product_id' => $this->product->id,
+            'product_name' => $this->product->name,
+            'quantity_returned' => 1.0,
+            'unit_price' => 9999.00,
+            'unit_cost' => 10.00,
+            'item_condition' => 'resellable',
+        ]],
+        RefundMethod::CASH,
+    );
+
+    expect((float) $saleReturn->returned_amount)->toBe(15.00)
+        ->and((float) $saleReturn->returnItems->first()->unit_price)->toBe(15.00);
 });

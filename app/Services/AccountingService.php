@@ -26,18 +26,44 @@ class AccountingService
     ): JournalEntry {
         $this->validateBalance($lines);
 
+        // لا تُسجَّل قيود جديدة في سنة مالية مغلقة (إلا قيد الإغلاق نفسه).
+        if ($referenceType !== \App\Models\FiscalYearClosing::class) {
+            $year = (int) ($entryDate ?? now())->format('Y');
+            $yearClosed = \App\Models\FiscalYearClosing::where('team_id', $team->id)
+                ->where('fiscal_year', $year)
+                ->where('status', 'posted')
+                ->whereHas('journalEntry', fn ($q) => $q
+                    ->where('status', '!=', \App\Enums\JournalEntryStatus::VOID))
+                ->exists();
+
+            if ($yearClosed) {
+                throw new InvalidArgumentException("السنة المالية {$year} مغلقة — لا يمكن تسجيل قيود جديدة فيها.");
+            }
+        }
+
         return DB::transaction(function () use ($team, $lines, $description, $referenceType, $referenceId, $entryDate) {
-            $entry = JournalEntry::create([
-                'team_id' => $team->id,
-                'entry_number' => $this->generateEntryNumber($team),
-                'entry_date' => $entryDate ?? now(),
-                'description' => $description,
-                'status' => JournalEntryStatus::POSTED,
-                'reference_type' => $referenceType,
-                'reference_id' => $referenceId,
-                'created_by' => Auth::id() ?? 1,
-                'posted_at' => now(),
-            ]);
+            $attempts = 0;
+            do {
+                try {
+                    $entry = JournalEntry::create([
+                        'team_id' => $team->id,
+                        'entry_number' => $this->generateEntryNumber($team),
+                        'entry_date' => $entryDate ?? now(),
+                        'description' => $description,
+                        'status' => JournalEntryStatus::POSTED,
+                        'reference_type' => $referenceType,
+                        'reference_id' => $referenceId,
+                        'created_by' => Auth::id() ?? 1,
+                        'posted_at' => now(),
+                    ]);
+
+                    break;
+                } catch (\Illuminate\Database\QueryException $e) {
+                    if (++$attempts >= 3 || ! str_contains($e->getMessage(), 'Duplicate entry')) {
+                        throw $e;
+                    }
+                }
+            } while (true);
 
             foreach ($lines as $line) {
                 $account = isset($line['account_id'])
@@ -75,6 +101,10 @@ class AccountingService
 
         if ($entry->reference_type === JournalEntry::class) {
             throw new InvalidArgumentException('لا يمكن إلغاء قيد إلغاء أو قيد عكسي.');
+        }
+
+        if ($entry->reference_type === \App\Models\FiscalYearClosing::class) {
+            throw new InvalidArgumentException('لا يمكن إلغاء قيد إغلاق سنوي.');
         }
 
         return DB::transaction(function () use ($entry) {
@@ -131,11 +161,11 @@ class AccountingService
 
     public function generateEntryNumber(Team $team): string
     {
-        $lastEntry = JournalEntry::where('team_id', $team->id)
-            ->orderByDesc('id')
-            ->first();
+        $lastNumber = JournalEntry::where('team_id', $team->id)
+            ->selectRaw('MAX(CAST(entry_number AS UNSIGNED)) as max_number')
+            ->value('max_number');
 
-        $nextNumber = $lastEntry ? ((int) $lastEntry->entry_number) + 1 : 1;
+        $nextNumber = ((int) $lastNumber) + 1;
 
         return str_pad((string) $nextNumber, 7, '0', STR_PAD_LEFT);
     }

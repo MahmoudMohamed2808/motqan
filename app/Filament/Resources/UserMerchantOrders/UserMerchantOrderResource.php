@@ -4,6 +4,8 @@ namespace App\Filament\Resources\UserMerchantOrders;
 
 use App\Enums\UserType;
 use App\Filament\Concerns\HasRoleAccess;
+use App\Filament\Concerns\ScopesToAuthenticatedUser;
+use Illuminate\Database\Eloquent\Builder;
 use App\Filament\Resources\UserMerchantOrders\Pages\CreateUserMerchantOrder;
 use App\Filament\Resources\UserMerchantOrders\Pages\EditUserMerchantOrder;
 use App\Filament\Resources\UserMerchantOrders\Pages\ListUserMerchantOrders;
@@ -21,8 +23,14 @@ use Filament\Tables\Table;
 class UserMerchantOrderResource extends Resource
 {
     use HasRoleAccess;
+    use ScopesToAuthenticatedUser;
 
     protected static ?string $model = UserMerchantOrder::class;
+
+    public static function getEloquentQuery(): Builder
+    {
+        return static::scopeToAuthenticatedUser(parent::getEloquentQuery());
+    }
 
     protected static function allowedRoles(): array
     {

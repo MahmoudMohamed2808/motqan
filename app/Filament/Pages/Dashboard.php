@@ -2,6 +2,7 @@
 
 namespace App\Filament\Pages;
 
+use App\Models\Team;
 use App\Models\User;
 use Filament\Pages\Dashboard as BaseDashboard;
 
@@ -11,7 +12,12 @@ class Dashboard extends BaseDashboard
     {
         $user = auth()->user();
 
-        if ($user instanceof User && $user->isMerchant() && ! $user->isAdmin()) {
+        // Shop statistics require an active tenant. A merchant without a
+        // branch must stay on the dashboard to register one first.
+        if ($user instanceof User
+            && $user->isMerchant()
+            && ! $user->isAdmin()
+            && filament()->getTenant() instanceof Team) {
             $this->redirect(MerchantStatisticsDashboard::getUrl(), navigate: true);
         }
     }

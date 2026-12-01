@@ -91,3 +91,61 @@ it('allows reposting fiscal year closing if the previous journal entry was voide
     expect($repostedClosing->journal_entry_id)->not->toBe($originalEntry->id);
     expect($repostedClosing->journalEntry->status)->toBe(\App\Enums\JournalEntryStatus::POSTED);
 });
+
+it('cannot void a fiscal year closing journal entry', function () {
+    $this->accountingService->post(
+        $this->team,
+        [
+            ['account_code' => ChartAccountCodes::CASH_MAIN, 'debit_amount' => 1000.00],
+            ['account_code' => ChartAccountCodes::SALES_REVENUE, 'credit_amount' => 1000.00],
+        ],
+        'Revenue before closing',
+        null,
+        null,
+        Carbon\Carbon::parse('2026-06-01')
+    );
+
+    $closing = $this->closingService->post($this->closingService->prepare($this->team, 2026), $this->team);
+
+    expect(fn () => $this->accountingService->voidEntry($closing->journalEntry))
+        ->toThrow(\InvalidArgumentException::class, 'لا يمكن إلغاء قيد إغلاق سنوي.');
+});
+
+it('rejects posting a new entry into a closed fiscal year', function () {
+    $this->accountingService->post(
+        $this->team,
+        [
+            ['account_code' => ChartAccountCodes::CASH_MAIN, 'debit_amount' => 1000.00],
+            ['account_code' => ChartAccountCodes::SALES_REVENUE, 'credit_amount' => 1000.00],
+        ],
+        'Revenue before closing',
+        null,
+        null,
+        Carbon\Carbon::parse('2026-06-01')
+    );
+
+    $this->closingService->post($this->closingService->prepare($this->team, 2026), $this->team);
+
+    expect(fn () => $this->accountingService->post(
+        $this->team,
+        [
+            ['account_code' => ChartAccountCodes::CASH_MAIN, 'debit_amount' => 50.00],
+            ['account_code' => ChartAccountCodes::SALES_REVENUE, 'credit_amount' => 50.00],
+        ],
+        'Late entry',
+        null,
+        null,
+        Carbon\Carbon::parse('2026-08-01')
+    ))->toThrow(\InvalidArgumentException::class, 'مغلقة');
+});
+
+it('refuses to post a closing that belongs to another team', function () {
+    $otherTeam = Team::create(['name' => 'Other team', 'slug' => 'other-team']);
+    $otherTeam->members()->attach($this->user, ['role' => 'owner']);
+    (new ChartOfAccountsSeeder)->run($otherTeam);
+
+    $foreignClosing = $this->closingService->prepare($otherTeam, 2026);
+
+    expect(fn () => $this->closingService->post($foreignClosing, $this->team))
+        ->toThrow(\InvalidArgumentException::class, 'لا ينتمي إلى هذا الفرع');
+});
